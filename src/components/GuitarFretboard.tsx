@@ -13,20 +13,16 @@ const STRINGS_MAP = ['E', 'B', 'G', 'D', 'A', 'E']; // De 1ra a 6ta
 // const GUITAR_CHORDS: any = {};
 
 export const GuitarFretboard: React.FC<GuitarFretboardProps> = ({ 
-  activeNote, 
-  trackName, 
-  note, 
-  type 
+  activeNote, // Ahora recibiremos el objeto aquí o mediante props mapeadas
+  trackName,
 }) => {
   if (!trackName) return null;
 
   const totalFrets = 12;
 
-  // 1. Lógica para encontrar una nota en todo el mástil
-  const findSingleNoteEverywhere = (noteName: string | null) => {
-    if (!noteName) return [-1, -1, -1, -1, -1, -1];
+  // Función auxiliar para modo melodía (mantiene tu lógica original)
+  const findSingleNoteEverywhere = (noteName: string) => {
     const cleanNote = noteName.replace(/[0-9]/g, '').trim().toUpperCase();
-
     return STRINGS_MAP.map(stringRoot => {
       const rootIndex = NOTES.indexOf(stringRoot);
       if (rootIndex === -1) return -1;
@@ -37,26 +33,33 @@ export const GuitarFretboard: React.FC<GuitarFretboardProps> = ({
     });
   };
 
-  const chordData = useMemo(() => {
-    const sourceNote = note || activeNote;
-    if (!sourceNote) return null;
 
-    const root = sourceNote.replace(/[0-9]/g, '').trim().toUpperCase();
 
-    // Verificamos si existe el acorde, si no, vamos a modo melodía
-    if (trackName.toLowerCase().includes('guitar') && GUITAR_CHORDS[root]) {
+const chordData = useMemo(() => {
+    if (!activeNote) return null;
+
+    // Asumimos que activeNote ahora puede ser el string "C4" directamente 
+    // o venir del objeto que modificamos arriba
+    const root = activeNote.replace(/[0-9]/g, '').trim().toUpperCase();
+
+    // 1. Prioridad: ¿Es una pista de guitarra y existe el acorde en nuestra base de datos?
+    const isGuitar = trackName.toLowerCase().includes('guitar') || trackName === 'track_4';
+    
+    if (isGuitar && GUITAR_CHORDS[root]) {
       return GUITAR_CHORDS[root];
     }
 
-    // Por defecto, modo melodía: muestra la nota en todas las cuerdas
+    // 2. Fallback: Modo melodía (una sola nota en el mástil)
     return {
       frets: findSingleNoteEverywhere(root),
       fingers: [0, 0, 0, 0, 0, 0]
     };
-  }, [note, activeNote, trackName]);
+  }, [activeNote, trackName]);
 
   const frets = chordData ? chordData.frets : [-1, -1, -1, -1, -1, -1];
   const fingers = chordData ? chordData.fingers : [0, 0, 0, 0, 0, 0];
+
+
 
   return (
     <div className="w-full max-w-4xl mx-auto p-6 bg-[#0f1115] rounded-3xl shadow-inner mt-8 border border-white/5">

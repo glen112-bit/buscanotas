@@ -9,44 +9,52 @@ interface MixerProps {
   audioRefs: React.MutableRefObject<{ [key: string]: HTMLAudioElement | null }>;
   selectedTrack: string | null;
   onSelectTrack: (name: string) => void;
-  // Añadimos esta prop para poder despertar el audio desde aquí si es necesario
   audioContext?: AudioContext | null; 
+  // onSetupAnalysis?: (element: HTMLAudioElement, name: string) => void;
+onSetupAnalysis: (audioElement: HTMLAudioElement, trackName: string) => Promise<void>;
 }
 
 export const Mixer = ({ 
-  stems, 
-  volumes, 
-  onChange, 
-  colors, 
-  audioRefs, 
-  selectedTrack, 
-  onSelectTrack,
-  audioContext
+  stems = {}, volumes = {}, onChange, colors, audioRefs, 
+  selectedTrack, onSelectTrack, audioContext, onSetupAnalysis 
 }: MixerProps) => {
   const [soloTrack, setSoloTrack] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [localUrls, setLocalUrls] = useState<{ [key: string]: string }>({});
 
-  // 1. Sincronización del tiempo
+  useEffect(() => {
+    const convertToBlobs = async () => {
+      const newLocalUrls: { [key: string]: string } = {};
+      for (const [name, url] of Object.entries(stems)) {
+        if (url.startsWith('blob:')) { newLocalUrls[name] = url; continue; }
+        try {
+          const response = await fetch(url);
+          const blob = await response.blob();
+          newLocalUrls[name] = URL.createObjectURL(blob);
+        } catch (error) { newLocalUrls[name] = url; }
+      }
+      setLocalUrls(newLocalUrls);
+    };
+    if (Object.keys(stems).length > 0) convertToBlobs();
+  }, [stems]);
+
   useEffect(() => {
     let animationFrameId: number;
-    const masterAudio = Object.values(audioRefs.current)[0];
-    
     const syncTimer = () => {
+      const masterKey = selectedTrack || Object.keys(stems)[0];
+      const masterAudio = audioRefs.current[masterKey];
       if (masterAudio && !masterAudio.paused) {
         setCurrentTime(masterAudio.currentTime);
+        if (duration === 0) setDuration(masterAudio.duration);
       }
       animationFrameId = requestAnimationFrame(syncTimer);
     };
-
-    if (isPlaying) {
-      animationFrameId = requestAnimationFrame(syncTimer);
-    }
+    animationFrameId = requestAnimationFrame(syncTimer);
     return () => cancelAnimationFrame(animationFrameId);
-  }, [isPlaying, audioRefs]);
+  }, [audioRefs, stems, duration, selectedTrack]);
 
-  // 2. Manejo de Volúmenes y Mute por Solo
   useEffect(() => {
     Object.keys(stems).forEach((track) => {
       const audio = audioRefs.current[track];
@@ -55,147 +63,92 @@ export const Mixer = ({
         audio.volume = isMutedBySolo ? 0 : (volumes[track] ?? 0.8);
       }
     });
-  }, [volumes, soloTrack, stems, audioRefs]);
-
-  // 3. Función unificada para seleccionar track y despertar audio
-  const handleInternalSelect = async (name: string) => {
-    console.log("Mixer: Activando track ->", name);
-    
-    // Despertar AudioContext si existe y está suspendido
-    if (audioContext && audioContext.state === 'suspended') {
-      await audioContext.resume();
-    }
-    
-    // Avisar al Dashboard
-    onSelectTrack(name);
-  };
+  }, [volumes, soloTrack, stems]);
 
   const togglePlay = async () => {
     const audios = Object.values(audioRefs.current).filter(a => a !== null) as HTMLAudioElement[];
-    if (audios.length === 0) return;
-
-    if (isPlaying) {
-      audios.forEach(a => a.pause());
-      setIsPlaying(false);
-    } else {
-      try {
-        if (audioContext && audioContext.state === 'suspended') await audioContext.resume();
-        const commonTime = audios[0].currentTime;
-        await Promise.all(audios.map(async (a) => {
-          a.currentTime = commonTime;
-          return a.play();
-        }));
-        setIsPlaying(true);
-      } catch (error) {
-        console.error("Error al reproducir:", error);
-      }
-    }
-  };
-
-  const formatTime = (time: number) => {
-    const mins = Math.floor(time / 60);
-    const secs = Math.floor(time % 60);
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
+    if (audioContext?.state === 'suspended') await audioContext.resume();
+    if (isPlaying) { audios.forEach(a => a.pause()); setIsPlaying(false); }
+    else { try { await Promise.all(audios.map(a => a.play())); setIsPlaying(true); } catch (e) {}}
   };
 
   return (
     <div className="bg-[#0b0e14]/50 p-6 rounded-[2.5rem] border border-white/5 shadow-2xl backdrop-blur-sm">
-      
-      {/* BARRA DE PROGRESO MASTER */}
+      {/* BARRA DE PROGRESO */}
       <div className="w-full mb-8 px-2">
         <div className="flex justify-between text-[10px] font-mono text-white/40 mb-2 uppercase tracking-tighter">
-          <span>{formatTime(currentTime)}</span>
-          <button onClick={togglePlay} className="text-cyan-400 font-bold hover:scale-110 transition-transform">
-            {isPlaying ? 'PAUSE' : 'PLAY ALL'}
+          <span>{Math.floor(currentTime / 60)}:{(Math.floor(currentTime % 60)).toString().padStart(2, '0')}</span>
+          <button onClick={togglePlay} className={`font-bold transition-all ${isPlaying ? 'text-red-400' : 'text-cyan-400'}`}>
+            {isPlaying ? 'PAUSE SESSION' : 'PLAY ALL'}
           </button>
-          <span>{formatTime(duration || 0)}</span>
+          <span>{Math.floor(duration / 60)}:{(Math.floor(duration % 60)).toString().padStart(2, '0')}</span>
         </div>
-        <div className="relative group">
-          <input
-            type="range"
-            min="0"
-            max={duration || 0}
-            step="0.1"
-            value={currentTime}
-            onChange={(e) => {
-              const newTime = parseFloat(e.target.value);
-              Object.values(audioRefs.current).forEach(a => { if(a) a.currentTime = newTime; });
-              setCurrentTime(newTime);
-            }}
-            className="w-full h-1.5 bg-white/5 rounded-full appearance-none cursor-pointer accent-cyan-500 z-10 relative"
-          />
-          <div className="absolute top-0 left-0 h-1.5 bg-cyan-500/30 rounded-full pointer-events-none"
-            style={{ width: `${(currentTime / (duration || 1)) * 100}%` }} />
+        <div className="relative h-1.5 bg-white/5 rounded-full overflow-hidden">
+          <div className="absolute top-0 left-0 h-full bg-cyan-500 shadow-[0_0_10px_rgba(6,182,212,0.5)] transition-all duration-100"
+            style={{ width: `${((currentTime || 0) / (duration || 1)) * 100}%` }} />
         </div>
       </div>
 
       {/* CANALES DEL MIXER */}
       <div className="flex justify-around items-end gap-2 h-80">
-        {Object.entries(stems).map(([name, url]) => (
-          <div key={name} className="flex flex-col items-center gap-4 h-full">
-            <audio
-              ref={(el) => { if (el) audioRefs.current[name] = el; }}
-              src={url}
-              preload="auto"
-              crossOrigin="anonymous"
-              onLoadedMetadata={(e) => {
-                if (name === Object.keys(stems)[0]) setDuration(e.currentTarget.duration);
-              }}
-            />
+        {Object.entries(stems).map(([name, url]) => {
+          // LÓGICA DE ESTILOS SEGÚN SELECCIÓN
+          const isSelected = selectedTrack === name;
+          const isDimmed = selectedTrack !== null && !isSelected;
 
-            {/* BOTÓN SELECTOR (El que activa el Fretboard) */}
-            <button
-              onClick={() => handleInternalSelect(name)}
-              className={`p-2.5 rounded-xl transition-all duration-300 ${
-                selectedTrack === name 
-                  ? 'bg-cyan-500 text-black shadow-[0_0_20px_rgba(6,182,212,0.5)] scale-110' 
-                  : 'bg-white/5 text-white/30 hover:bg-white/10'
-              }`}
-            >
-              {selectedTrack === name ? '👁️' : '🔍'}
-            </button>
+          return (
+            <div key={name} className={`flex flex-col items-center gap-4 h-full transition-all duration-500 ${isDimmed ? 'opacity-20 scale-90 grayscale' : 'opacity-100 scale-100'}`}>
+              <audio ref={(el) => { if (el) audioRefs.current[name] = el; }} src={localUrls[name] || url} crossOrigin="anonymous" />
 
-            {/* SOLO BUTTON */}
-            <button 
-              onClick={() => setSoloTrack(soloTrack === name ? null : name)}
-              className={`text-[9px] font-black px-3 py-1 rounded-md transition-colors ${
-                soloTrack === name ? 'bg-yellow-400 text-black' : 'bg-white/5 text-white/20'
-              }`}
-            >
-              SOLO
-            </button>
+             <button
+  onClick={async () => {
+    onSelectTrack(name);
+    const el = audioRefs.current[name];
+    if (el) {
+      // Usamos el nombre de la prop, no una función interna inexistente
+      await onSetupAnalysis(el, name);
+    }
+  }}
+  // ... resto del estilo
+>
+  {isSelected ? '👁️' : '🔍'}
+</button>
 
-            {/* SLIDER VERTICAL */}
-            <div className="relative w-10 h-44 bg-black/40 rounded-2xl flex flex-col items-center justify-end p-1.5 border border-white/5 overflow-hidden">
-              <input
-                type="range"
-                min="0"
-                max="1"
-                step="0.01"
-                value={volumes[name] || 0.8}
-                onChange={(e) => onChange(name, parseFloat(e.target.value))}
-                className="absolute inset-0 w-full h-full cursor-pointer z-20 opacity-0"
-                style={{ writingMode: 'vertical-lr', direction: 'rtl' } as any}
-              />
-              <div 
-                className="w-full rounded-xl transition-all duration-200 relative z-10"
-                style={{ 
-                  height: `${(volumes[name] || 0.8) * 100}%`, 
-                  backgroundColor: colors[name] || '#666',
-                  opacity: soloTrack && soloTrack !== name ? 0.2 : 1
-                }}
-              />
+              <button 
+                onClick={() => setSoloTrack(soloTrack === name ? null : name)}
+                className={`text-[9px] font-black px-3 py-1 rounded-md ${soloTrack === name ? 'bg-yellow-400 text-black' : 'bg-white/5 text-white/20'}`}
+              >
+                SOLO
+              </button>
+
+              {/* FADER VERTICAL */}
+              <div className="relative w-10 h-44 bg-black/40 rounded-2xl flex flex-col items-center justify-end p-1.5 border border-white/5 overflow-hidden">
+                <input
+                  type="range" min="0" max="1" step="0.01"
+                  value={volumes[name] ?? 0.8}
+                  onChange={(e) => onChange(name, parseFloat(e.target.value))}
+                  className="absolute inset-0 w-full h-full cursor-pointer z-20 opacity-0"
+                  style={{ appearance: 'slider-vertical', WebkitAppearance: 'slider-vertical' } as any}
+                />
+                <div 
+                  className="w-full rounded-xl transition-all duration-300 relative z-10"
+                  style={{ 
+                    height: `${(volumes[name] ?? 0.8) * 100}%`, 
+                    backgroundColor: colors[name] || '#666',
+                    boxShadow: isSelected ? `0 0 25px ${colors[name]}` : 'none'
+                  }}
+                />
+              </div>
+
+              <div className="flex flex-col items-center">
+                <span className="text-xl mb-1">{getEmoji(name)}</span>
+                <span className={`text-[9px] font-bold uppercase tracking-widest ${isSelected ? 'text-cyan-400' : 'text-white/30'}`}>
+                  {name}
+                </span>
+              </div>
             </div>
-
-            {/* NOMBRE */}
-            <div className="flex flex-col items-center">
-              <span className="text-xl mb-1">{getEmoji(name)}</span>
-              <span className={`text-[9px] font-bold uppercase tracking-widest ${selectedTrack === name ? 'text-cyan-400' : 'text-white/30'}`}>
-                {name}
-              </span>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

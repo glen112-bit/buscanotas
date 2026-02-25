@@ -54,3 +54,24 @@ export const getAllStemsFromDB = async () => {
     tx.onerror = () => reject(tx.error);
   });
 };
+
+export const handleLoadFromDB = async () => {
+  setStatusMessage("Cargando desde Biblioteca...");
+  try {
+    const savedStems = await getAllStemsFromDB();
+    if (savedStems && Object.keys(savedStems).length > 0) {
+      setStems(savedStems);
+      setStatusMessage("");
+      
+      // Opcional: Intentar buscar si hay una transcripción guardada para este track
+      // (Si decides implementar persistencia de JSON en el futuro)
+      
+    } else {
+      setStatusMessage("Biblioteca vacía");
+      setTimeout(() => setStatusMessage(""), 2000);
+    }
+  } catch (e) {
+    console.error("Error en DB:", e);
+    setStatusMessage("Error al acceder a la base de datos");
+  }
+};
