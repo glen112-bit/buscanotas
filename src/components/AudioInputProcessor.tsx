@@ -89,52 +89,56 @@ export const AudioInputProcessor = ({ onPlayStateChange, onTrackSelect, onNoteDe
     }
   }, [selectedTrack]);
 
+// Dentro de AudioInputProcessor.tsx
+
 const startAnalysisLoop = useCallback(() => {
-    if (!analyserRef.current || !isPlaying || !audioCtxRef.current) return;
+  if (!analyserRef.current || !isPlaying || !audioCtxRef.current) return;
 
-    const bufferLength = analyserRef.current.fftSize;
-    const dataArray = new Float32Array(bufferLength);
-    const sampleRate = audioCtxRef.current.sampleRate;
+  const bufferLength = analyserRef.current.fftSize;
+  const dataArray = new Float32Array(bufferLength);
+  const sampleRate = audioCtxRef.current.sampleRate;
 
-    const perform = () => {
-      if (!analyserRef.current || !isPlaying) return;
+  const perform = () => {
+    if (!analyserRef.current || !isPlaying) return;
 
-      try {
-        analyserRef.current.getFloatTimeDomainData(dataArray);
-        const freq = autoCorrelateReal(dataArray, sampleRate);
+    try {
+      analyserRef.current.getFloatTimeDomainData(dataArray);
+      const freq = autoCorrelateReal(dataArray, sampleRate);
 
-        if (freq !== -1 && !isNaN(freq)) {
-          const currentNote = selectedTrack === 'drums' ? freq.toFixed(2) : frequencyToNote(freq);
+      if (freq !== -1 && !isNaN(freq)) {
+        const currentNote = selectedTrack === 'drums' ? freq.toFixed(2) : frequencyToNote(freq);
 
-          // Lógica de Estabilidad: Evita que la nota salte erráticamente
-          if (currentNote === lastStableNoteRef.current) {
-            stableCountRef.current++;
-          } else {
-            stableCountRef.current = 0;
-            lastStableNoteRef.current = currentNote;
-          }
-
-          // Solo notificamos si la nota se mantiene por 3 ciclos (aprox 50ms)
-          if (stableCountRef.current >= 3) {
-            onNoteDetected(currentNote);
-          }
+        if (currentNote === lastStableNoteRef.current) {
+          stableCountRef.current++;
         } else {
-          // Si no hay frecuencia (silencio), limpiamos el contador
           stableCountRef.current = 0;
+          lastStableNoteRef.current = currentNote;
         }
-      } catch (err) {
-        console.error("Error en análisis:", err);
+
+        if (stableCountRef.current >= 3) {
+          // MODIFICACIÓN AQUÍ: Enviamos un objeto enriquecido
+          // Quitamos la octava para que el Fretboard busque el acorde (ej: "C4" -> "C")
+          const cleanNote = currentNote.replace(/[0-9]/g, '').trim().toUpperCase();
+          
+          onNoteDetected({
+            note: currentNote,          // Para el texto en pantalla (C4)
+            pureNote: cleanNote,       // Para buscar en GUITAR_CHORDS (C)
+            trackName: selectedTrack    // Para que el Fretboard sepa si aplicar modo acorde
+          });
+        }
+      } else {
+        stableCountRef.current = 0;
+        // Opcional: onNoteDetected(null) para limpiar el mástil en silencios
       }
-      requestRef.current = requestAnimationFrame(perform);
-    };
-
+    } catch (err) {
+      console.error("Error en análisis:", err);
+    }
     requestRef.current = requestAnimationFrame(perform);
+  };
 
-    // Retornamos la función de limpieza
-    return () => {
-      if (requestRef.current) cancelAnimationFrame(requestRef.current);
-    };
-  }, [isPlaying, selectedTrack, onNoteDetected]);
+  requestRef.current = requestAnimationFrame(perform);
+  return () => { if (requestRef.current) cancelAnimationFrame(requestRef.current); };
+}, [isPlaying, selectedTrack, onNoteDetected]);
 
   useEffect(() => {
     const cleanup = startAnalysisLoop();
@@ -146,18 +150,47 @@ const startAnalysisLoop = useCallback(() => {
 
 
 
-  const connectTrackToAnalyzer = async (trackName: string) => {
-    if (!audioCtxRef.current || !analyserRef.current) return;
-    if (audioCtxRef.current.state === 'suspended') await audioCtxRef.current.resume();
-    const audioEl = audioRefs.current[trackName];
-    if (!audioEl) return;
-    if (!sourceNodes.current[trackName]) {
-      sourceNodes.current[trackName] = audioCtxRef.current.createMediaElementSource(audioEl);
-    }
-    sourceNodes.current[trackName].disconnect();
-    sourceNodes.current[trackName].connect(analyserRef.current);
-    analyserRef.current.connect(audioCtxRef.current.destination);
-  };
+// En AudioInputProcessor.tsx
+const connectTrackToAnalyzer = async (audioElementOrName: HTMLAudioElement | string, optionalName?: string) => {
+  if (!audioCtxRef.current) {
+    audioCtxRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+    analyserRef.current = audioCtxRef.current.createAnalyser();
+  }
+  
+  const ctx = audioCtxRef.current;
+  const analyser = analyserRef.current!;
+
+  if (ctx.state === 'suspended') await ctx.resume();
+
+  // Determinamos cuál es el elemento de audio y el nombre
+  let audioEl: HTMLAudioElement | null = null;
+  let trackName = "";
+
+  if (audioElementOrName instanceof HTMLAudioElement) {
+    audioEl = audioElementOrName;
+    trackName = optionalName || "";
+  } else {
+    audioEl = audioRefs.current[audioElementOrName];
+    trackName = audioElementOrName;
+  }
+
+  if (!audioEl) return;
+
+  // Conectar
+  if (!sourceNodes.current[trackName]) {
+    sourceNodes.current[trackName] = ctx.createMediaElementSource(audioEl);
+  }
+  
+  sourceNodes.current[trackName].disconnect();
+  sourceNodes.current[trackName].connect(analyser);
+  analyser.connect(ctx.destination);
+  
+  console.log("✅ Analizador conectado a:", trackName);
+};
+
+
+
+
 
   const toggleMasterPlay = async () => {
     if (!audioCtxRef.current) {
@@ -281,12 +314,20 @@ const startAnalysisLoop = useCallback(() => {
           </div>
         ) : (
           <Mixer 
-            stems={stems} volumes={volumes} audioRefs={audioRefs} selectedTrack={selectedTrack} 
-            onSelectTrack={(name) => { setSelectedTrack(name); onTrackSelect(name); if (isPlaying) connectTrackToAnalyzer(name); }}
-            onChange={(t, v) => setVolumes(prev => ({ ...prev, [t]: v }))}
-            colors={TRACK_COLORS} audioContext={audioCtxRef.current}
-          />
-        )}
+  stems={stems} 
+  volumes={volumes} 
+  audioRefs={audioRefs} 
+  selectedTrack={selectedTrack} 
+  onSelectTrack={(name) => { 
+    setSelectedTrack(name); 
+    onTrackSelect(name); 
+  }}
+  // AQUÍ ESTÁ LA CLAVE: mapeamos connectTrackToAnalyzer a onSetupAnalysis
+  onSetupAnalysis={connectTrackToAnalyzer} 
+  onChange={(t, v) => setVolumes(prev => ({ ...prev, [t]: v }))}
+  colors={TRACK_COLORS} 
+  audioContext={audioCtxRef.current}
+/>        )}
       </div>
 
       {stems && !statusMessage && (
